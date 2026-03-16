@@ -1,21 +1,24 @@
-# shadcn/ui monorepo template
+# Nookmark
 
-This is a Next.js monorepo template with shadcn/ui.
+Nookmark fetches bookmark metadata in [apps/web/convex/fetchMetadata.ts](/Users/abdul/Documents/nookmark/apps/web/convex/fetchMetadata.ts).
 
-## Adding components
+Image preview behavior:
 
-To add components to your app, run the following command at the root of your `web` app:
+- Use `og:image` when the page provides one.
+- Fall back to a ScreenshotOne screenshot when no OG image is available.
+
+## Screenshot Setup
+
+Set these environment variables for the Convex runtime:
 
 ```bash
-pnpm dlx shadcn@latest add button -c apps/web
+SCREENSHOTONE_ACCESS_KEY=your_access_key_here
 ```
 
-This will place the ui components in the `packages/ui/src/components` directory.
+Optional:
 
-## Using components
-
-To use the components in your app, import them from the `ui` package.
-
-```tsx
-import { Button } from "@workspace/ui/components/button";
+```bash
+SCREENSHOTONE_BASE_URL=https://api.screenshotone.com/take
 ```
+
+Without `SCREENSHOTONE_ACCESS_KEY`, bookmarks still save normally and just skip the screenshot fallback.
