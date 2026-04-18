@@ -1,4 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from "react"
+import {
+  getStoredAuth,
+  isAuthErrorMessage,
+  shouldBackgroundRefreshAuth,
+  shouldBlockForAuthRefresh,
+} from "@/lib/auth"
 
 type State =
   | { phase: "saving" }
@@ -44,17 +50,75 @@ export function App() {
     []
   )
 
+  const syncStoredAuth = useCallback(async () => {
+    const stored = await getStoredAuth()
+
+    if (stored.convexUrl) convexUrlRef.current = stored.convexUrl
+    tokenRef.current = stored.clerkToken
+
+    return stored
+  }, [])
+
+  const ensureFreshAuth = useCallback(
+    async (forceRefresh = false) => {
+      const stored = await syncStoredAuth()
+
+      if (!forceRefresh && !shouldBlockForAuthRefresh(stored)) {
+        if (shouldBackgroundRefreshAuth(stored)) {
+          void chrome.runtime.sendMessage({
+            type: "ENSURE_FRESH_AUTH",
+            forceRefresh: true,
+          })
+        }
+        return true
+      }
+
+      const response = await chrome.runtime.sendMessage({
+        type: "ENSURE_FRESH_AUTH",
+        forceRefresh,
+      })
+
+      if (!response?.authenticated) {
+        tokenRef.current = null
+        return false
+      }
+
+      const refreshed = await syncStoredAuth()
+      return !shouldBlockForAuthRefresh(refreshed)
+    },
+    [syncStoredAuth]
+  )
+
+  const callMutationWithAuth = useCallback(
+    async (name: string, args: Record<string, unknown>) => {
+      const authenticated = await ensureFreshAuth()
+      if (!authenticated) {
+        throw new Error("Not authenticated")
+      }
+
+      try {
+        return await callMutation(name, args)
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Mutation failed"
+
+        if (!isAuthErrorMessage(message)) {
+          throw error
+        }
+
+        const refreshed = await ensureFreshAuth(true)
+        if (!refreshed) {
+          throw new Error("Not authenticated")
+        }
+
+        return callMutation(name, args)
+      }
+    },
+    [callMutation, ensureFreshAuth]
+  )
+
   useEffect(() => {
     async function init() {
-      // Get stored config
-      const stored = await chrome.storage.sync.get(["convexUrl", "clerkToken"])
-      if (stored.convexUrl) convexUrlRef.current = stored.convexUrl
-      if (!stored.clerkToken) {
-        setState({ phase: "not-authed" })
-        return
-      }
-      tokenRef.current = stored.clerkToken
-
       // Get current tab info
       const [tab] = await chrome.tabs.query({
         active: true,
@@ -66,14 +130,14 @@ export function App() {
       }
 
       try {
-        const bookmarkId = await callMutation("bookmarks:create", {
+        const bookmarkId = await callMutationWithAuth("bookmarks:create", {
           url: tab.url,
           title: tab.title || new URL(tab.url).hostname,
         })
         setState({ phase: "saved", bookmarkId })
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to save"
-        if (msg.includes("Not authenticated")) {
+        if (isAuthErrorMessage(msg)) {
           tokenRef.current = null
           await chrome.storage.sync.remove("clerkToken")
           setState({ phase: "not-authed" })
@@ -84,12 +148,12 @@ export function App() {
     }
 
     init()
-  }, [callMutation])
+  }, [callMutationWithAuth])
 
   const handleUndo = async () => {
     if (state.phase !== "saved" && state.phase !== "note") return
     try {
-      await callMutation("bookmarks:remove", { id: state.bookmarkId })
+      await callMutationWithAuth("bookmarks:remove", { id: state.bookmarkId })
       setState({ phase: "undone" })
     } catch {
       // ignore undo errors
@@ -101,7 +165,7 @@ export function App() {
       return
     setSavingNote(true)
     try {
-      await callMutation("bookmarks:update", {
+      await callMutationWithAuth("bookmarks:update", {
         id: state.bookmarkId,
         notes: note.trim(),
       })
